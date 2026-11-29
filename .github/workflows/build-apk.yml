@@ -1,0 +1,111 @@
+name: Build Play-Unlocked Cboard APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Restore preview signing keystore and Secrets defaults
+        run: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          if [ ! -f .env ] && [ -f .env.example ]; then
+            cp .env.example .env
+          fi
+
+      - name: Build Play-unlocked universal APK
+        run: gradle :app:assembleDebug --no-daemon
+
+      - name: Prepare APK and release.json manifest
+        id: prepare_release
+        run: |
+          python3 - << 'PY'
+          import json, os, re, shutil
+
+          with open("app/build.gradle.kts", "r", encoding="utf-8") as f:
+              gradle_txt = f.read()
+
+          code_match = re.search(r'versionCode\s*=\s*(\d+)', gradle_txt)
+          name_match = re.search(r'versionName\s*=\s*"([^"]+)"', gradle_txt)
+          if not code_match or not name_match:
+              raise RuntimeError("Could not extract versionCode/versionName from app/build.gradle.kts")
+
+          version_code = int(code_match.group(1))
+          version_name = name_match.group(1)
+
+          apk_src = "app/build/outputs/apk/debug/app-debug.apk"
+          if not os.path.exists(apk_src):
+              raise FileNotFoundError(f"Expected APK not found at {apk_src}")
+
+          os.makedirs("dist", exist_ok=True)
+          apk_filename = f"Cboard-v{version_name}-unlocked.apk"
+          apk_dest = os.path.join("dist", apk_filename)
+          shutil.copy2(apk_src, apk_dest)
+
+          size_mb = os.path.getsize(apk_dest) / (1024.0 * 1024.0)
+          repo = os.environ["GITHUB_REPOSITORY"]
+          download_url = f"https://github.com/{repo}/releases/latest/download/{apk_filename}"
+
+          notes = (
+              f"Cboard v{version_name} (Code {version_code}) — Play-unlocked universal APK "
+              f"({size_mb:.2f} MB, minSdk 24, Android Go compatible)."
+          )
+
+          manifest = {
+              "versionCode": version_code,
+              "versionName": version_name,
+              "downloadUrl": download_url,
+              "goDownloadUrl": download_url,
+              "releaseNotes": notes,
+          }
+          with open(os.path.join("dist", "release.json"), "w", encoding="utf-8") as f:
+              json.dump(manifest, f, indent=2)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version_code={version_code}\n")
+              out.write(f"version_name={version_name}\n")
+              out.write(f"apk_filename={apk_filename}\n")
+              out.write(f"release_notes={notes}\n")
+          PY
+
+      - name: Publish Play-unlocked APK to latest GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "Cboard v${{ steps.prepare_release.outputs.version_name }} (Code ${{ steps.prepare_release.outputs.version_code }})"
+          body: |
+            ${{ steps.prepare_release.outputs.release_notes }}
+            versionCode: ${{ steps.prepare_release.outputs.version_code }}
+          make_latest: true
+          prerelease: false
+          files: |
+            dist/${{ steps.prepare_release.outputs.apk_filename }}
+            dist/release.json

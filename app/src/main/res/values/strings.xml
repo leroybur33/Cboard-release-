@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">Cboard</string>
+    <string name="ime_service_label">Cboard Encrypted Keyboard</string>
+    <string name="subtype_en_us">English (US)</string>
+    <string name="subtype_es_es">Español</string>
+    <string name="subtype_fr_fr">Français</string>
+    <string name="subtype_de_de">Deutsch</string>
+    <string name="subtype_pt_br">Português</string>
+    <string name="cd_lock_key">Encrypt message with AES-256</string>
+    <string name="cd_unlock_key">Decrypt message automatically</string>
+    <string name="cd_vault_key">Open Key Vault</string>
+    <string name="cd_translate_key">Translate English to Spanish</string>
+    <string name="cd_voice_key">Voice to text dictation</string>
+    <string name="cd_backspace_key">Backspace</string>
+    <string name="cd_shift_key">Shift</string>
+    <string name="cd_emoji_key">Emoji panel</string>
+    <string name="cd_enter_key">Enter or Send</string>
+    <string name="cd_language_key">Switch keyboard language</string>
+    <string name="cd_offline_shield">Privacy offline mode toggle</string>
+    <string name="cd_wipe_clipboard">Wipe clipboard now</string>
+    <string name="cd_clipboard_key">Open clipboard manager</string>
+</resources>

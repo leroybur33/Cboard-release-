@@ -1,0 +1,6 @@
+{
+  "name": "Cboard",
+  "description": "Privacy-focused encrypted Gboard-style keyboard with AES-256 E2E messaging, zero-knowledge vault, gesture typing, emoji predictions, voice-to-text, and real-time English-Spanish translation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
