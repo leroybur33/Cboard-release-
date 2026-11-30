@@ -482,6 +482,7 @@ internal fun InlineClipboardPanel(
             ) {
                 items(items, key = { it }) { entry ->
                     val badge = when {
+                        entry.contains("🔒CB2:") -> "🔒⚡ Hyper"
                         entry.contains("🔒CB1:") -> "🔒 Cipher"
                         entry.contains("CBKEY1:") -> "🔑 Key Bundle"
                         else -> null

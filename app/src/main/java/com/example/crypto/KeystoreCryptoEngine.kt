@@ -43,9 +43,16 @@ data class ParsedKeyBundle(
     val publicKeyBase64: String
 )
 
+enum class CipherVersion {
+    CB1_STANDARD,
+    CB2_HYPER
+}
+
 data class CipherEnvelope(
+    val version: CipherVersion,
     val fullToken: String,
     val pairTag: String,
+    val ephPubBase64: String? = null,
     val ivBase64: String,
     val cipherBase64: String
 )
@@ -83,9 +90,14 @@ class KeystoreCryptoEngine(private val context: Context) {
         private const val GCM_IV_BYTES = 12
         private const val KEY_BUNDLE_PREFIX = "CBKEY1:"
         private val KEY_BUNDLE_REGEX = Regex("CBKEY1:[A-Za-z0-9_-]+:[A-Za-z0-9]+:[A-Za-z0-9_-]+")
-        private val CIPHER_PREFIX = "🔒CB1:"
+        private const val CIPHER_PREFIX = "🔒CB1:"
         private val CIPHER_REGEX = Regex("🔒CB1:([0-9a-fA-F]{8}):([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)")
+        private const val CIPHER_PREFIX_HYPER = "🔒CB2:"
+        private val CIPHER_REGEX_HYPER = Regex("🔒CB2:([0-9a-fA-F]{8}):([A-Za-z0-9_-]+):([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)")
         private val HKDF_INFO = "cboard-e2e-aes256-gcm-v1".toByteArray(StandardCharsets.UTF_8)
+        private val HKDF_HYPER_CHACHA_INFO = "cboard-hyper-chacha-v2".toByteArray(StandardCharsets.UTF_8)
+        private val HKDF_HYPER_MAC_INFO = "cboard-hyper-mac-v2".toByteArray(StandardCharsets.UTF_8)
+        private val HKDF_HYPER_AES_INFO = "cboard-hyper-aes-v2".toByteArray(StandardCharsets.UTF_8)
     }
 
     private fun getOrCreateMasterKey(): SecretKey {
@@ -388,6 +400,174 @@ class KeystoreCryptoEngine(private val context: Context) {
         return SecretKeySpec(okm, "AES")
     }
 
+    // --- RFC 8439 ChaCha20 Pure-Kotlin Implementation (API 24+ Universal) ---
+    private object ChaCha20Engine {
+        private val SIGMA = intArrayOf(
+            0x61707865, 0x3320646e, 0x79622d32, 0x6b206574 // "expand 32-byte k"
+        )
+
+        private fun quarterRound(state: IntArray, a: Int, b: Int, c: Int, d: Int) {
+            state[a] += state[b]; state[d] = (state[d] xor state[a]).rotateLeft(16)
+            state[c] += state[d]; state[b] = (state[b] xor state[c]).rotateLeft(12)
+            state[a] += state[b]; state[d] = (state[d] xor state[a]).rotateLeft(8)
+            state[c] += state[d]; state[b] = (state[b] xor state[c]).rotateLeft(7)
+        }
+
+        private fun chachaBlock(key: ByteArray, nonce: ByteArray, counter: Int): ByteArray {
+            val state = IntArray(16)
+            state[0] = SIGMA[0]
+            state[1] = SIGMA[1]
+            state[2] = SIGMA[2]
+            state[3] = SIGMA[3]
+            for (i in 0 until 8) {
+                val offset = i * 4
+                state[4 + i] = (key[offset].toInt() and 0xFF) or
+                        ((key[offset + 1].toInt() and 0xFF) shl 8) or
+                        ((key[offset + 2].toInt() and 0xFF) shl 16) or
+                        ((key[offset + 3].toInt() and 0xFF) shl 24)
+            }
+            state[12] = counter
+            for (i in 0 until 3) {
+                val offset = i * 4
+                state[13 + i] = (nonce[offset].toInt() and 0xFF) or
+                        ((nonce[offset + 1].toInt() and 0xFF) shl 8) or
+                        ((nonce[offset + 2].toInt() and 0xFF) shl 16) or
+                        ((nonce[offset + 3].toInt() and 0xFF) shl 24)
+            }
+
+            val working = state.clone()
+            for (i in 0 until 10) {
+                quarterRound(working, 0, 4, 8, 12)
+                quarterRound(working, 1, 5, 9, 13)
+                quarterRound(working, 2, 6, 10, 14)
+                quarterRound(working, 3, 7, 11, 15)
+                quarterRound(working, 0, 5, 10, 15)
+                quarterRound(working, 1, 6, 11, 12)
+                quarterRound(working, 2, 7, 8, 13)
+                quarterRound(working, 3, 4, 9, 14)
+            }
+
+            val output = ByteArray(64)
+            for (i in 0 until 16) {
+                val value = working[i] + state[i]
+                val offset = i * 4
+                output[offset] = (value and 0xFF).toByte()
+                output[offset + 1] = ((value ushr 8) and 0xFF).toByte()
+                output[offset + 2] = ((value ushr 16) and 0xFF).toByte()
+                output[offset + 3] = ((value ushr 24) and 0xFF).toByte()
+            }
+            return output
+        }
+
+        fun process(input: ByteArray, key: ByteArray, nonce: ByteArray, initialCounter: Int = 1): ByteArray {
+            require(key.size == 32) { "ChaCha20 key must be 32 bytes" }
+            require(nonce.size == 12) { "ChaCha20 nonce must be 12 bytes" }
+            val output = ByteArray(input.size)
+            var counter = initialCounter
+            var offset = 0
+            while (offset < input.size) {
+                val keyStream = chachaBlock(key, nonce, counter)
+                val take = minOf(64, input.size - offset)
+                for (i in 0 until take) {
+                    output[offset + i] = (input[offset + i].toInt() xor keyStream[i].toInt()).toByte()
+                }
+                offset += take
+                counter++
+            }
+            return output
+        }
+    }
+
+    private fun padPlaintextTo64ByteBuckets(plaintextBytes: ByteArray): ByteArray {
+        val len = plaintextBytes.size
+        val rawSize = 4 + len
+        val paddedSize = if (rawSize % 64 == 0) rawSize else ((rawSize / 64) + 1) * 64
+        val result = ByteArray(paddedSize)
+        result[0] = ((len ushr 24) and 0xFF).toByte()
+        result[1] = ((len ushr 16) and 0xFF).toByte()
+        result[2] = ((len ushr 8) and 0xFF).toByte()
+        result[3] = (len and 0xFF).toByte()
+        System.arraycopy(plaintextBytes, 0, result, 4, len)
+        val paddingBytes = paddedSize - rawSize
+        if (paddingBytes > 0) {
+            val rand = ByteArray(paddingBytes)
+            secureRandom.nextBytes(rand)
+            System.arraycopy(rand, 0, result, 4 + len, paddingBytes)
+        }
+        return result
+    }
+
+    private fun unpadPlaintextFrom64ByteBuckets(paddedBytes: ByteArray): ByteArray {
+        require(paddedBytes.size >= 4) { "Malformed padded frame" }
+        val len = ((paddedBytes[0].toInt() and 0xFF) shl 24) or
+                ((paddedBytes[1].toInt() and 0xFF) shl 16) or
+                ((paddedBytes[2].toInt() and 0xFF) shl 8) or
+                (paddedBytes[3].toInt() and 0xFF)
+        require(len >= 0 && len <= paddedBytes.size - 4) { "Corrupted padding length header" }
+        val out = ByteArray(len)
+        System.arraycopy(paddedBytes, 4, out, 0, len)
+        return out
+    }
+
+    private data class HyperKeys(
+        val chachaKey: ByteArray,
+        val chachaNonce: ByteArray,
+        val innerMacKey: ByteArray,
+        val outerAesKey: SecretKeySpec
+    )
+
+    private fun deriveHyperKeys(
+        ephemeralSharedSecret: ByteArray,
+        staticSharedSecret: ByteArray,
+        pairTag: String,
+        ephPubBase64: String
+    ): HyperKeys {
+        val combinedSecret = ByteArray(ephemeralSharedSecret.size + staticSharedSecret.size)
+        System.arraycopy(ephemeralSharedSecret, 0, combinedSecret, 0, ephemeralSharedSecret.size)
+        System.arraycopy(staticSharedSecret, 0, combinedSecret, ephemeralSharedSecret.size, staticSharedSecret.size)
+
+        val saltInput = "$pairTag|$ephPubBase64|cboard-hyper-v2".toByteArray(StandardCharsets.UTF_8)
+        val salt = MessageDigest.getInstance("SHA-256").digest(saltInput)
+
+        // HKDF-Extract (HMAC-SHA512)
+        val extractMac = Mac.getInstance("HmacSHA512")
+        extractMac.init(SecretKeySpec(salt, "HmacSHA512"))
+        val prk = extractMac.doFinal(combinedSecret)
+
+        // Expand ChaCha20 key (32 bytes) + nonce (12 bytes)
+        val mac1 = Mac.getInstance("HmacSHA512").apply {
+            init(SecretKeySpec(prk, "HmacSHA512"))
+            update(HKDF_HYPER_CHACHA_INFO)
+            update(0x01.toByte())
+        }
+        val okm1 = mac1.doFinal()
+        val chachaKey = okm1.copyOf(32)
+        val chachaNonce = okm1.copyOfRange(32, 44)
+
+        // Expand Inner MAC key (32 bytes)
+        val mac2 = Mac.getInstance("HmacSHA512").apply {
+            init(SecretKeySpec(prk, "HmacSHA512"))
+            update(HKDF_HYPER_MAC_INFO)
+            update(0x01.toByte())
+        }
+        val innerMacKey = mac2.doFinal().copyOf(32)
+
+        // Expand Outer AES key (32 bytes)
+        val mac3 = Mac.getInstance("HmacSHA512").apply {
+            init(SecretKeySpec(prk, "HmacSHA512"))
+            update(HKDF_HYPER_AES_INFO)
+            update(0x01.toByte())
+        }
+        val outerAesKey = SecretKeySpec(mac3.doFinal().copyOf(32), "AES")
+
+        return HyperKeys(
+            chachaKey = chachaKey,
+            chachaNonce = chachaNonce,
+            innerMacKey = innerMacKey,
+            outerAesKey = outerAesKey
+        )
+    }
+
     fun encryptMessage(plaintext: String, peerPublicKeyBase64: String): String {
         val myKp = getOrCreateIdentityKeyPair()
         val myPubB64 = b64UrlEncode(myKp.public.encoded)
@@ -415,13 +595,86 @@ class KeystoreCryptoEngine(private val context: Context) {
         return "$CIPHER_PREFIX$pairTag:${b64UrlEncode(iv)}:${b64UrlEncode(ciphertext)}"
     }
 
+    fun encryptMessageHyper(plaintext: String, peerPublicKeyBase64: String): String {
+        val myKp = getOrCreateIdentityKeyPair()
+        val myPubB64 = b64UrlEncode(myKp.public.encoded)
+        return encryptMessageHyperWithKeyPair(plaintext, myKp, myPubB64, peerPublicKeyBase64)
+    }
+
+    fun encryptMessageHyperWithKeyPair(
+        plaintext: String,
+        senderKeyPair: KeyPair,
+        senderPublicKeyBase64: String,
+        recipientPublicKeyBase64: String
+    ): String {
+        // 1. Fresh ephemeral EC keypair for forward secrecy per message
+        val kpg = KeyPairGenerator.getInstance("EC")
+        kpg.initialize(ECGenParameterSpec("secp256r1"), secureRandom)
+        val ephemeralKeyPair = kpg.generateKeyPair()
+        val ephPubB64 = b64UrlEncode(ephemeralKeyPair.public.encoded)
+        val peerPublicKey = decodeEcPublicKey(recipientPublicKeyBase64)
+
+        // 2. Hybrid Dual ECDH: Ephemeral secret + Static secret
+        val agreeEph = KeyAgreement.getInstance("ECDH").apply {
+            init(ephemeralKeyPair.private)
+            doPhase(peerPublicKey, true)
+        }
+        val ephSecret = agreeEph.generateSecret()
+
+        val agreeStat = KeyAgreement.getInstance("ECDH").apply {
+            init(senderKeyPair.private)
+            doPhase(peerPublicKey, true)
+        }
+        val statSecret = agreeStat.generateSecret()
+
+        val pairTag = computePairTag(recipientPublicKeyBase64, senderPublicKeyBase64)
+        val keys = deriveHyperKeys(ephSecret, statSecret, pairTag, ephPubB64)
+
+        // 3. Length-bucket padding (64-byte blocks) to defeat length fingerprinting
+        val padded = padPlaintextTo64ByteBuckets(plaintext.toByteArray(StandardCharsets.UTF_8))
+
+        // 4. Layer 1 (Inner): RFC 8439 ChaCha20 stream cipher + HMAC-SHA512
+        val innerCiphertext = ChaCha20Engine.process(padded, keys.chachaKey, keys.chachaNonce)
+        val innerMac = Mac.getInstance("HmacSHA512").apply {
+            init(SecretKeySpec(keys.innerMacKey, "HmacSHA512"))
+        }
+        innerMac.update(innerCiphertext)
+        val macTag = innerMac.doFinal() // 64 bytes
+        val innerBundle = ByteArray(innerCiphertext.size + macTag.size)
+        System.arraycopy(innerCiphertext, 0, innerBundle, 0, innerCiphertext.size)
+        System.arraycopy(macTag, 0, innerBundle, innerCiphertext.size, macTag.size)
+
+        // 5. Layer 2 (Outer): AES-256-GCM authenticated with AAD binding
+        val outerIv = ByteArray(GCM_IV_BYTES).also { secureRandom.nextBytes(it) }
+        val outerCipher = Cipher.getInstance(AES_GCM_TRANSFORM)
+        outerCipher.init(Cipher.ENCRYPT_MODE, keys.outerAesKey, GCMParameterSpec(GCM_TAG_BITS, outerIv))
+        val aad = "$CIPHER_PREFIX_HYPER$pairTag:$ephPubB64".toByteArray(StandardCharsets.UTF_8)
+        outerCipher.updateAAD(aad)
+        val outerCiphertext = outerCipher.doFinal(innerBundle)
+
+        return "$CIPHER_PREFIX_HYPER$pairTag:$ephPubB64:${b64UrlEncode(outerIv)}:${b64UrlEncode(outerCiphertext)}"
+    }
+
     fun extractCipherEnvelope(text: String): CipherEnvelope? {
-        val match = CIPHER_REGEX.find(text) ?: return null
+        val hyperMatch = CIPHER_REGEX_HYPER.find(text)
+        if (hyperMatch != null) {
+            return CipherEnvelope(
+                version = CipherVersion.CB2_HYPER,
+                fullToken = hyperMatch.value,
+                pairTag = hyperMatch.groupValues[1].lowercase(),
+                ephPubBase64 = hyperMatch.groupValues[2],
+                ivBase64 = hyperMatch.groupValues[3],
+                cipherBase64 = hyperMatch.groupValues[4]
+            )
+        }
+        val stdMatch = CIPHER_REGEX.find(text) ?: return null
         return CipherEnvelope(
-            fullToken = match.value,
-            pairTag = match.groupValues[1].lowercase(),
-            ivBase64 = match.groupValues[2],
-            cipherBase64 = match.groupValues[3]
+            version = CipherVersion.CB1_STANDARD,
+            fullToken = stdMatch.value,
+            pairTag = stdMatch.groupValues[1].lowercase(),
+            ephPubBase64 = null,
+            ivBase64 = stdMatch.groupValues[2],
+            cipherBase64 = stdMatch.groupValues[3]
         )
     }
 
@@ -432,14 +685,87 @@ class KeystoreCryptoEngine(private val context: Context) {
         val envelope = extractCipherEnvelope(rawText)
             ?: throw IllegalArgumentException("No Cboard encrypted payload found.")
         val myKp = getOrCreateIdentityKeyPair()
-        val myPubB64 = b64UrlEncode(myKp.public.encoded)
-        val aesKey = deriveSharedAes256Key(myKp.private, myPubB64, peerPublicKeyBase64)
-        val iv = b64UrlDecode(envelope.ivBase64)
-        val cipherBytes = b64UrlDecode(envelope.cipherBase64)
-        val cipher = Cipher.getInstance(AES_GCM_TRANSFORM)
-        cipher.init(Cipher.DECRYPT_MODE, aesKey, GCMParameterSpec(GCM_TAG_BITS, iv))
-        cipher.updateAAD(envelope.pairTag.toByteArray(StandardCharsets.UTF_8))
-        val plainBytes = cipher.doFinal(cipherBytes)
+        return decryptMessageWithKeyPair(rawText, myKp, peerPublicKeyBase64)
+    }
+
+    fun decryptMessageWithKeyPair(
+        rawText: String,
+        recipientKeyPair: KeyPair,
+        senderStaticPublicKeyBase64: String
+    ): String {
+        val envelope = extractCipherEnvelope(rawText)
+            ?: throw IllegalArgumentException("No Cboard encrypted payload found.")
+        return when (envelope.version) {
+            CipherVersion.CB1_STANDARD -> {
+                val myPubB64 = b64UrlEncode(recipientKeyPair.public.encoded)
+                val aesKey = deriveSharedAes256Key(recipientKeyPair.private, myPubB64, senderStaticPublicKeyBase64)
+                val iv = b64UrlDecode(envelope.ivBase64)
+                val cipherBytes = b64UrlDecode(envelope.cipherBase64)
+                val cipher = Cipher.getInstance(AES_GCM_TRANSFORM)
+                cipher.init(Cipher.DECRYPT_MODE, aesKey, GCMParameterSpec(GCM_TAG_BITS, iv))
+                cipher.updateAAD(envelope.pairTag.toByteArray(StandardCharsets.UTF_8))
+                val plainBytes = cipher.doFinal(cipherBytes)
+                String(plainBytes, StandardCharsets.UTF_8)
+            }
+            CipherVersion.CB2_HYPER -> {
+                decryptMessageHyperWithKeyPair(envelope, recipientKeyPair, senderStaticPublicKeyBase64)
+            }
+        }
+    }
+
+    fun decryptMessageHyperWithKeyPair(
+        envelope: CipherEnvelope,
+        recipientKeyPair: KeyPair,
+        senderStaticPublicKeyBase64: String
+    ): String {
+        val ephPubB64 = envelope.ephPubBase64
+            ?: throw IllegalArgumentException("Missing ephemeral public key in Hyper Encrypt envelope.")
+        val peerStaticPublicKey = decodeEcPublicKey(senderStaticPublicKeyBase64)
+        val ephemeralPublicKey = decodeEcPublicKey(ephPubB64)
+
+        // 1. Recompute hybrid dual secrets
+        val agreeEph = KeyAgreement.getInstance("ECDH").apply {
+            init(recipientKeyPair.private)
+            doPhase(ephemeralPublicKey, true)
+        }
+        val ephSecret = agreeEph.generateSecret()
+
+        val agreeStat = KeyAgreement.getInstance("ECDH").apply {
+            init(recipientKeyPair.private)
+            doPhase(peerStaticPublicKey, true)
+        }
+        val statSecret = agreeStat.generateSecret()
+
+        val keys = deriveHyperKeys(ephSecret, statSecret, envelope.pairTag, ephPubB64)
+
+        // 2. Decrypt Layer 2 (Outer AES-256-GCM)
+        val outerIv = b64UrlDecode(envelope.ivBase64)
+        val outerCipherBytes = b64UrlDecode(envelope.cipherBase64)
+        val outerCipher = Cipher.getInstance(AES_GCM_TRANSFORM)
+        outerCipher.init(Cipher.DECRYPT_MODE, keys.outerAesKey, GCMParameterSpec(GCM_TAG_BITS, outerIv))
+        val aad = "$CIPHER_PREFIX_HYPER${envelope.pairTag}:$ephPubB64".toByteArray(StandardCharsets.UTF_8)
+        outerCipher.updateAAD(aad)
+        val innerBundle = outerCipher.doFinal(outerCipherBytes)
+
+        require(innerBundle.size >= 64 + 4) { "Malformed Hyper Encrypt inner bundle." }
+        val macTag = innerBundle.copyOfRange(innerBundle.size - 64, innerBundle.size)
+        val innerCiphertext = innerBundle.copyOfRange(0, innerBundle.size - 64)
+
+        // 3. Verify Layer 1 HMAC-SHA512
+        val innerMac = Mac.getInstance("HmacSHA512").apply {
+            init(SecretKeySpec(keys.innerMacKey, "HmacSHA512"))
+        }
+        innerMac.update(innerCiphertext)
+        val expectedMac = innerMac.doFinal()
+        if (!MessageDigest.isEqual(expectedMac, macTag)) {
+            throw SecurityException("Hyper Encrypt inner HMAC authentication failed: payload tampered.")
+        }
+
+        // 4. Decrypt Layer 1 (ChaCha20)
+        val padded = ChaCha20Engine.process(innerCiphertext, keys.chachaKey, keys.chachaNonce)
+
+        // 5. Unpad length header
+        val plainBytes = unpadPlaintextFrom64ByteBuckets(padded)
         return String(plainBytes, StandardCharsets.UTF_8)
     }
 

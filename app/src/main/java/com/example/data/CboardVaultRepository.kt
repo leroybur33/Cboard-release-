@@ -176,14 +176,22 @@ class CboardVaultRepository(
         keyVaultDao.deleteById(id)
     }
 
-    suspend fun encryptForContact(plaintext: String, contact: VaultContact): String {
+    suspend fun encryptForContact(
+        plaintext: String,
+        contact: VaultContact,
+        mode: EncryptionMode = EncryptionMode.HYPER
+    ): String {
         keyVaultDao.touchContact(contact.id, System.currentTimeMillis())
-        return crypto.encryptMessage(plaintext, contact.publicKeyBase64)
+        return if (mode == EncryptionMode.HYPER) {
+            crypto.encryptMessageHyper(plaintext, contact.publicKeyBase64)
+        } else {
+            crypto.encryptMessage(plaintext, contact.publicKeyBase64)
+        }
     }
 
     suspend fun autoDecrypt(rawText: String): DecryptionResult {
         val envelope = crypto.extractCipherEnvelope(rawText)
-            ?: return DecryptionResult.Error("No encrypted 🔒CB1 payload detected in text or clipboard.")
+            ?: return DecryptionResult.Error("No encrypted 🔒CB1 or 🔒CB2 payload detected in text or clipboard.")
 
         val contactEntity = keyVaultDao.getByPairTag(envelope.pairTag)
             ?: return DecryptionResult.UnknownContact(envelope.pairTag)
@@ -200,8 +208,8 @@ class CboardVaultRepository(
                 pairTag = envelope.pairTag
             )
         } catch (e: Exception) {
-            Log.e(TAG, "AES-256-GCM decryption failed", e)
-            DecryptionResult.Error("Authentication tag failed: ciphertext tampered or wrong key.")
+            Log.e(TAG, "Decryption failed", e)
+            DecryptionResult.Error("Authentication failed: ciphertext tampered or wrong key.")
         }
     }
 
@@ -289,6 +297,7 @@ class CboardVaultRepository(
             put("gestureTypingEnabled", prefs.gestureTypingEnabled)
             put("autoCorrectEnabled", prefs.autoCorrectEnabled)
             put("autoDecryptClipboard", prefs.autoDecryptClipboard)
+            put("encryptionMode", prefs.encryptionMode.code)
             put("activeContactId", prefs.activeContactId ?: org.json.JSONObject.NULL)
             put("myDisplayName", prefs.myDisplayName)
             put("updateManifestUrl", prefs.updateManifestUrl)
@@ -384,6 +393,7 @@ class CboardVaultRepository(
                     gestureTypingEnabled = p.optBoolean("gestureTypingEnabled", true),
                     autoCorrectEnabled = p.optBoolean("autoCorrectEnabled", true),
                     autoDecryptClipboard = p.optBoolean("autoDecryptClipboard", true),
+                    encryptionMode = EncryptionMode.fromCode(p.optString("encryptionMode")),
                     activeContactId = p.optString("activeContactId").takeIf { it.isNotBlank() && it != "null" },
                     myDisplayName = p.optString("myDisplayName", "My Cboard Device"),
                     updateManifestUrl = p.optString("updateManifestUrl", "https://github.com/lburaczewski/cboard"),

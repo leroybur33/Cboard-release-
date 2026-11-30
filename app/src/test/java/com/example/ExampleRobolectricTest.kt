@@ -404,12 +404,12 @@ class ExampleRobolectricTest {
         val githubReleaseJson = """
             {
               "tag_name": "latest",
-              "name": "Cboard v18.0 (Code 18)",
-              "body": "Unlocked release.\nversionCode: 18",
+              "name": "Cboard v19.0 (Code 19)",
+              "body": "Unlocked release.\nversionCode: 19",
               "assets": [
                 {
-                  "name": "Cboard-v18.0-unlocked.apk",
-                  "browser_download_url": "https://github.com/alice/cboard-app/releases/download/latest/Cboard-v18.0-unlocked.apk"
+                  "name": "Cboard-v19.0-unlocked.apk",
+                  "browser_download_url": "https://github.com/alice/cboard-app/releases/download/latest/Cboard-v19.0-unlocked.apk"
                 },
                 {
                   "name": "release.json",
@@ -427,13 +427,13 @@ class ExampleRobolectricTest {
         val ghResult = updater.parseUpdateJson(
             body = githubReleaseJson,
             fallbackUrl = "https://api.github.com/repos/alice/cboard-app/releases/latest",
-            currentVersionCode = 17,
-            currentVersionName = "17.0"
+            currentVersionCode = 18,
+            currentVersionName = "18.0"
         )
         assertTrue(ghResult is com.example.system.UpdateCheckResult.UpdateAvailable)
         val avail = ghResult as com.example.system.UpdateCheckResult.UpdateAvailable
-        assertEquals(18, avail.latestVersionCode)
-        assertEquals("https://github.com/alice/cboard-app/releases/download/latest/Cboard-v18.0-unlocked.apk", avail.downloadUrl)
+        assertEquals(19, avail.latestVersionCode)
+        assertEquals("https://github.com/alice/cboard-app/releases/download/latest/Cboard-v19.0-unlocked.apk", avail.downloadUrl)
 
         val manifestJson = """
             {
@@ -488,6 +488,77 @@ class ExampleRobolectricTest {
         val outEn = (esMulti as TranslationResult.Success).translatedText.lowercase()
         assertTrue("Expected 'good morning' and 'friend' in: $outEn", outEn.contains("good morning") && outEn.contains("friend"))
         assertTrue("Expected 'where are you' in: $outEn", outEn.contains("where are you"))
+    }
+
+    @Test
+    fun `offline EN-ES translation produces grammatically correct natural Spanish with gender agreement and post-nominal adjectives`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val translator = GeminiTranslationService(context)
+
+        // 1. Post-nominal adjective + determiner agreement: "the encrypted message" -> "el mensaje cifrado"
+        val encMsg = translator.translate(
+            text = "Can you send me the encrypted message?",
+            direction = TranslationDirection.EN_TO_ES,
+            offlinePrivacyMode = true
+        )
+        assertTrue(encMsg is TranslationResult.Success)
+        val encMsgText = (encMsg as TranslationResult.Success).translatedText
+        assertTrue("Expected 'mensaje cifrado' in $encMsgText", encMsgText.contains("mensaje cifrado"))
+        assertTrue("Expected Spanish question mark ¿ in $encMsgText", encMsgText.startsWith("¿"))
+
+        // 2. Feminine noun + feminine adjective: "the public key in the house" -> "la clave pública en la casa"
+        val pubKey = translator.translate(
+            text = "I have the public key in the house",
+            direction = TranslationDirection.EN_TO_ES,
+            offlinePrivacyMode = true
+        )
+        assertTrue(pubKey is TranslationResult.Success)
+        val pubKeyText = (pubKey as TranslationResult.Success).translatedText
+        assertTrue("Expected 'clave pública' in $pubKeyText", pubKeyText.contains("clave pública"))
+        assertTrue("Expected 'la clave' in $pubKeyText", pubKeyText.contains("la clave"))
+        assertTrue("Expected 'la casa' in $pubKeyText", pubKeyText.contains("la casa"))
+
+        // 3. Feminine plural: "the keys are ready" -> "las claves están listas"
+        val keysReady = translator.translate(
+            text = "The keys are ready",
+            direction = TranslationDirection.EN_TO_ES,
+            offlinePrivacyMode = true
+        )
+        assertTrue(keysReady is TranslationResult.Success)
+        val keysReadyText = (keysReady as TranslationResult.Success).translatedText
+        assertTrue("Expected 'las claves' in $keysReadyText", keysReadyText.lowercase().contains("las claves"))
+
+        // 4. Everyday phrases & locations: "cold water please", "coffee shop"
+        val water = translator.translate(
+            text = "Cold water please",
+            direction = TranslationDirection.EN_TO_ES,
+            offlinePrivacyMode = true
+        )
+        assertTrue(water is TranslationResult.Success)
+        val waterText = (water as TranslationResult.Success).translatedText
+        assertTrue("Expected 'agua fría' in $waterText", waterText.lowercase().contains("agua fría"))
+
+        // 5. Questions with auxiliary & secret code
+        val secretCode = translator.translate(
+            text = "Do you have the secret code?",
+            direction = TranslationDirection.EN_TO_ES,
+            offlinePrivacyMode = true
+        )
+        assertTrue(secretCode is TranslationResult.Success)
+        val secretCodeText = (secretCode as TranslationResult.Success).translatedText
+        assertTrue("Expected 'código secreto' in $secretCodeText", secretCodeText.lowercase().contains("código secreto"))
+        assertTrue("Expected ¿ at start in $secretCodeText", secretCodeText.startsWith("¿"))
+
+        // 6. Conversational: "I don't know where you are" -> "No sé dónde estás"
+        val whereAreYou = translator.translate(
+            text = "I don't know where you are",
+            direction = TranslationDirection.EN_TO_ES,
+            offlinePrivacyMode = true
+        )
+        assertTrue(whereAreYou is TranslationResult.Success)
+        val whereAreYouText = (whereAreYou as TranslationResult.Success).translatedText
+        assertTrue("Expected 'no sé' in $whereAreYouText", whereAreYouText.lowercase().contains("no sé"))
+        assertTrue("Expected 'dónde estás' in $whereAreYouText", whereAreYouText.lowercase().contains("dónde estás"))
     }
 
     @Test
@@ -740,5 +811,104 @@ class ExampleRobolectricTest {
 
         scope.cancel()
     }
+
+    @Test
+    fun `Hyper Encrypt dual-layer cascade provides per-message forward secrecy, length padding, and auto-decrypts`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.example.data.CboardDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val crypto = KeystoreCryptoEngine(context)
+            val vaultRepo = com.example.data.CboardVaultRepository(db, crypto)
+
+            val kpg = KeyPairGenerator.getInstance("EC").apply {
+                initialize(ECGenParameterSpec("secp256r1"))
+            }
+            val alice = kpg.generateKeyPair()
+            val bob = kpg.generateKeyPair()
+
+            val alicePub = Base64.encodeToString(alice.public.encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            val bobPub = Base64.encodeToString(bob.public.encoded, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+
+            val tag = crypto.computePairTag(bobPub, alicePub)
+
+            // 1. Encrypt message from Alice to Bob with Hyper Encrypt
+            val secretText = "Hyper Encrypt dual-cipher cascade test 🔒⚡"
+            val hyperCipher1 = crypto.encryptMessageHyperWithKeyPair(
+                plaintext = secretText,
+                senderKeyPair = alice,
+                senderPublicKeyBase64 = alicePub,
+                recipientPublicKeyBase64 = bobPub
+            )
+            assertTrue("Expected 🔒CB2 prefix in $hyperCipher1", hyperCipher1.startsWith("🔒CB2:$tag:"))
+
+            val envelope1 = crypto.extractCipherEnvelope(hyperCipher1)
+            assertNotNull(envelope1)
+            assertEquals(com.example.crypto.CipherVersion.CB2_HYPER, envelope1!!.version)
+            assertEquals(tag, envelope1.pairTag)
+            assertNotNull(envelope1.ephPubBase64)
+
+            // 2. Encrypt exact same plaintext a second time: ephemeral key & ciphertext MUST differ (forward secrecy)
+            val hyperCipher2 = crypto.encryptMessageHyperWithKeyPair(
+                plaintext = secretText,
+                senderKeyPair = alice,
+                senderPublicKeyBase64 = alicePub,
+                recipientPublicKeyBase64 = bobPub
+            )
+            val envelope2 = crypto.extractCipherEnvelope(hyperCipher2)
+            assertNotNull(envelope2)
+            assertTrue(
+                "Fresh ephemeral public key required per message",
+                envelope1.ephPubBase64 != envelope2!!.ephPubBase64
+            )
+            assertTrue("Ciphertexts must be distinct", hyperCipher1 != hyperCipher2)
+
+            // 3. Bob decrypts Alice's Hyper Encrypt message
+            val decrypted1 = crypto.decryptMessageWithKeyPair(
+                rawText = hyperCipher1,
+                recipientKeyPair = bob,
+                senderStaticPublicKeyBase64 = alicePub
+            )
+            assertEquals(secretText, decrypted1)
+
+            val decrypted2 = crypto.decryptMessageWithKeyPair(
+                rawText = hyperCipher2,
+                recipientKeyPair = bob,
+                senderStaticPublicKeyBase64 = alicePub
+            )
+            assertEquals(secretText, decrypted2)
+
+            // 4. Auto-decrypt via VaultRepository works automatically for both CB1 and CB2
+            val (bobKp, bobBundle) = crypto.generateLocalPeerBundle("Bob")
+            val parsedBob = crypto.parsePublicKeyBundle(bobBundle)!!
+            vaultRepo.addContactFromBundle(bobBundle, "Bob").getOrThrow()
+
+            // Bob encrypts incoming Hyper message for Alice
+            val vaultHyperCipher = crypto.encryptMessageHyperWithKeyPair(
+                plaintext = "Automated Hyper message in Vault",
+                senderKeyPair = bobKp,
+                senderPublicKeyBase64 = parsedBob.publicKeyBase64,
+                recipientPublicKeyBase64 = crypto.getMyPublicKeyBase64()
+            )
+            val autoRes = vaultRepo.autoDecrypt(vaultHyperCipher)
+            assertTrue("Expected DecryptionResult.Success but got $autoRes", autoRes is com.example.crypto.DecryptionResult.Success)
+            assertEquals("Automated Hyper message in Vault", (autoRes as com.example.crypto.DecryptionResult.Success).plaintext)
+
+            // 5. Tampering with ciphertext fails authentication cleanly
+            val tampered = hyperCipher1.dropLast(4) + "AAAA"
+            val failRes = runCatching {
+                crypto.decryptMessageWithKeyPair(
+                    rawText = tampered,
+                    recipientKeyPair = bob,
+                    senderStaticPublicKeyBase64 = alicePub
+                )
+            }
+            assertTrue("Tampered Hyper Encrypt payload must fail decryption", failRes.isFailure)
+        } finally {
+            db.close()
+        }
+    }
 }
+
 

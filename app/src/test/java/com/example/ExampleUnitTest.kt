@@ -253,4 +253,30 @@ class ExampleUnitTest {
         assertFalse(KeyboardDictionaries.isKnownWord("bigly", lang, personal))
         assertFalse(KeyboardDictionaries.isKnownWord("thats", lang, personal))
     }
+
+    @Test
+    fun `Hyper Encrypt envelope regex parses CB2 tokens and distinguishes from CB1`() {
+        val cb2Token = "🔒CB2:1234abcd:ephPubB64UrlHere:ivB64UrlHere:cipherB64UrlHere"
+        val regexHyper = Regex("🔒CB2:([0-9a-fA-F]{8}):([A-Za-z0-9_-]+):([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)")
+        val match2 = regexHyper.find(cb2Token)
+        org.junit.Assert.assertNotNull(match2)
+        assertEquals("1234abcd", match2!!.groupValues[1])
+        assertEquals("ephPubB64UrlHere", match2.groupValues[2])
+        assertEquals("ivB64UrlHere", match2.groupValues[3])
+        assertEquals("cipherB64UrlHere", match2.groupValues[4])
+
+        val cb1Token = "🔒CB1:abcd1234:ivB64:cipherB64"
+        val regexStd = Regex("🔒CB1:([0-9a-fA-F]{8}):([A-Za-z0-9_-]+):([A-Za-z0-9_-]+)")
+        val match1 = regexStd.find(cb1Token)
+        org.junit.Assert.assertNotNull(match1)
+        assertEquals("abcd1234", match1!!.groupValues[1])
+        assertEquals("ivB64", match1.groupValues[2])
+        assertEquals("cipherB64", match1.groupValues[3])
+
+        // CB2 does not match CB1 regex
+        org.junit.Assert.assertNull(regexStd.find(cb2Token))
+
+        assertEquals(com.example.data.EncryptionMode.HYPER, com.example.data.EncryptionMode.fromCode(null))
+        assertEquals(com.example.data.EncryptionMode.STANDARD, com.example.data.EncryptionMode.fromCode("standard"))
+    }
 }

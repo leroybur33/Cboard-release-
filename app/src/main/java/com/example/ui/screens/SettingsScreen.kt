@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
+import com.example.data.EncryptionMode
 import com.example.data.KeyboardLanguage
 import com.example.system.UpdateCheckResult
 import com.example.system.VaultAuthenticator
@@ -436,9 +437,34 @@ fun SettingsScreen(
                     testTag = "setting_haptics"
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Automated Encryption Engine",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "Hyper Encrypt (🔒CB2:) cascades ChaCha20 + HMAC-SHA512 + AES-256-GCM with fresh per-message ephemeral forward secrecy and 64-byte bucket padding. Standard (🔒CB1:) produces shorter tokens. Both unlock automatically on tap.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        EncryptionMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = prefs.encryptionMode == mode,
+                                onClick = { viewModel.setEncryptionMode(mode) },
+                                label = { Text(mode.label) },
+                                modifier = Modifier.testTag("encryption_mode_${mode.code}")
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
                 SettingsToggleRow(
                     title = "Auto-Detect Clipboard Ciphertexts",
-                    subtitle = "Highlight 🔓 Unlock when a 🔒CB1 payload is copied.",
+                    subtitle = "Highlight 🔓 Unlock when a 🔒CB1 or 🔒CB2 payload is copied.",
                     checked = prefs.autoDecryptClipboard,
                     onCheckedChange = { viewModel.setAutoDecryptClipboard(it) },
                     testTag = "setting_clipboard_detect"

@@ -822,8 +822,8 @@ class CboardKeyboardController(
             return
         }
 
-        if (vaultRepo.crypto.extractCipherEnvelope(raw) != null && raw.trim().startsWith("🔒CB1:")) {
-            setStatus("Message is already AES-256 encrypted.", isError = false)
+        if (vaultRepo.crypto.extractCipherEnvelope(raw) != null) {
+            setStatus("Message is already encrypted.", isError = false)
             return
         }
 
@@ -867,11 +867,13 @@ class CboardKeyboardController(
                                 if (preferences.value.activeContactId != imported.id) {
                                     prefsRepo.setActiveContactId(imported.id)
                                 }
-                                val encrypted = vaultRepo.encryptForContact(stripped, imported)
+                                val mode = preferences.value.encryptionMode
+                                val encrypted = vaultRepo.encryptForContact(stripped, imported, mode)
                                 textTarget.replaceAllText(encrypted)
                                 textTarget.copyToClipboard("Cboard Encrypted Message", encrypted)
                                 scheduleInProcessClipboardWipe(encrypted, preferences.value.clipboardClearSeconds)
-                                setStatus("🔒 Auto-saved & encrypted for ${imported.alias} (AES-256)", isError = false)
+                                val modeLabel = if (mode == com.example.data.EncryptionMode.HYPER) "Hyper-encrypted" else "Encrypted"
+                                setStatus("🔒 Auto-saved & $modeLabel for ${imported.alias}", isError = false)
                                 refreshSuggestions()
                                 return@launch
                             }
@@ -883,11 +885,13 @@ class CboardKeyboardController(
                 if (preferences.value.activeContactId != targetContact.id) {
                     prefsRepo.setActiveContactId(targetContact.id)
                 }
-                val encrypted = vaultRepo.encryptForContact(raw, targetContact)
+                val mode = preferences.value.encryptionMode
+                val encrypted = vaultRepo.encryptForContact(raw, targetContact, mode)
                 textTarget.replaceAllText(encrypted)
                 textTarget.copyToClipboard("Cboard Encrypted Message", encrypted)
                 scheduleInProcessClipboardWipe(encrypted, preferences.value.clipboardClearSeconds)
-                setStatus("🔒 Encrypted for ${targetContact.alias} ($reasonLabel)", isError = false)
+                val badge = if (mode == com.example.data.EncryptionMode.HYPER) "🔒⚡ Hyper-encrypted" else "🔒 Encrypted"
+                setStatus("$badge for ${targetContact.alias} ($reasonLabel)", isError = false)
                 refreshSuggestions()
             } catch (e: Exception) {
                 setStatus(e.localizedMessage ?: "Encryption failed.", isError = true)
@@ -931,7 +935,7 @@ class CboardKeyboardController(
                         }
                 }
             } else {
-                setStatus("Copy an encrypted 🔒CB1 message, then tap 🔓 Unlock to auto-detect its key.", isError = true)
+                setStatus("Copy an encrypted message (🔒CB1 or 🔒CB2), then tap 🔓 Unlock to auto-detect its key.", isError = true)
             }
             return
         }

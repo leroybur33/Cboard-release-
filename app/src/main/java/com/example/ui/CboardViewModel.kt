@@ -315,16 +315,26 @@ class CboardViewModel(application: Application) : AndroidViewModel(application) 
             }
             val samplePhrases = listOf(
                 "Hey! Meet me at the coffee shop at 5pm ☕🔒",
-                "Zero-knowledge AES-256 encryption works across every app!",
+                "Zero-knowledge AES-256 + ChaCha20 encryption works across every app!",
                 "Hola amigo, ¿todo listo para hoy? 👋"
             )
             val chosen = samplePhrases.random()
-            val ciphertext = crypto.encryptMessageWithKeyPair(
-                plaintext = chosen,
-                senderKeyPair = peerKp,
-                senderPublicKeyBase64 = peer.publicKeyBase64,
-                recipientPublicKeyBase64 = crypto.getMyPublicKeyBase64()
-            )
+            val mode = preferences.value.encryptionMode
+            val ciphertext = if (mode == com.example.data.EncryptionMode.HYPER) {
+                crypto.encryptMessageHyperWithKeyPair(
+                    plaintext = chosen,
+                    senderKeyPair = peerKp,
+                    senderPublicKeyBase64 = peer.publicKeyBase64,
+                    recipientPublicKeyBase64 = crypto.getMyPublicKeyBase64()
+                )
+            } else {
+                crypto.encryptMessageWithKeyPair(
+                    plaintext = chosen,
+                    senderKeyPair = peerKp,
+                    senderPublicKeyBase64 = peer.publicKeyBase64,
+                    recipientPublicKeyBase64 = crypto.getMyPublicKeyBase64()
+                )
+            }
             _sandboxMessages.value = _sandboxMessages.value + SandboxMessage(
                 senderLabel = peer.alias,
                 isFromMe = false,
@@ -333,7 +343,8 @@ class CboardViewModel(application: Application) : AndroidViewModel(application) 
             // Copy to clipboard as well so Unlock key can auto-detect immediately
             sandboxTarget.copyToClipboard("Incoming Cboard Cipher", ciphertext)
             keyboardController.refreshSuggestions()
-            showFeedback("Encrypted message received from ${peer.alias} — tap 🔓 Unlock!")
+            val badge = if (mode == com.example.data.EncryptionMode.HYPER) "Hyper-encrypted" else "Encrypted"
+            showFeedback("$badge message received from ${peer.alias} — tap 🔓 Unlock!")
         }
     }
 
@@ -442,6 +453,10 @@ class CboardViewModel(application: Application) : AndroidViewModel(application) 
     fun setGestureTyping(enabled: Boolean) = viewModelScope.launch { prefsRepo.setGestureTypingEnabled(enabled) }
     fun setAutoCorrect(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAutoCorrectEnabled(enabled) }
     fun setAutoDecryptClipboard(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAutoDecryptClipboard(enabled) }
+    fun setEncryptionMode(mode: com.example.data.EncryptionMode) = viewModelScope.launch {
+        prefsRepo.setEncryptionMode(mode)
+        showFeedback("Encryption mode set to: ${mode.label}")
+    }
     fun setLowRamGoMode(enabled: Boolean) = viewModelScope.launch { prefsRepo.setLowRamGoMode(enabled) }
     fun setScreenPrivacyLock(enabled: Boolean) = viewModelScope.launch { prefsRepo.setScreenPrivacyLock(enabled) }
     fun setAutoHideDecryptedPopup(enabled: Boolean) = viewModelScope.launch { prefsRepo.setAutoHideDecryptedPopup(enabled) }

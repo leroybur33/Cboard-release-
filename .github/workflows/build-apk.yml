@@ -26,13 +26,19 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
+        with:
+          packages: |
+            platform-tools
+            platforms;android-36
+            platforms;android-36.1
+            build-tools;36.0.0
 
       - name: Set up Gradle 9.3.1
         uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '9.3.1'
 
-      - name: Restore preview signing keystore and Secrets defaults
+      - name: Restore preview signing keystore, Secrets defaults, and CI Gradle tuning
         run: |
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
@@ -40,20 +46,17 @@ jobs:
           if [ ! -f .env ] && [ -f .env.example ]; then
             cp .env.example .env
           fi
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          if [ -f gradle.properties ]; then
+            sed -i 's/-Xmx4g/-Xmx3g -XX:MaxMetaspaceSize=1g/' gradle.properties
+            sed -i 's/org.gradle.workers.max=4/org.gradle.workers.max=2/' gradle.properties
+            sed -i 's/kotlin.compiler.execution.strategy=in-process/kotlin.compiler.execution.strategy=daemon/' gradle.properties
           fi
 
       - name: Build Play-unlocked universal APK
         env:
           JAVA_TOOL_OPTIONS: "-Djava.awt.headless=true"
-        run: |
-          gradle :app:assembleDebug \
-            --no-configuration-cache \
-            --stacktrace \
-            -Dkotlin.compiler.execution.strategy=daemon \
-            -Dorg.gradle.workers.max=2 \
-            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -Djava.awt.headless=true"
+        run: gradle :app:assembleDebug --no-configuration-cache --console=plain --stacktrace
 
       - name: Prepare APK and release.json manifest
         id: prepare_release

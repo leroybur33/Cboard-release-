@@ -58,6 +58,7 @@ class ClipboardClearWorker(
                 val isSensitiveCboardPayload =
                     currentHash == expectedHash ||
                         currentText.contains("🔒CB1:") ||
+                        currentText.contains("🔒CB2:") ||
                         currentText.startsWith("CBKEY1:")
 
                 if (isSensitiveCboardPayload) {

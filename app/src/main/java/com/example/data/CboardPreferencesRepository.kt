@@ -35,6 +35,21 @@ enum class KeyboardLanguage(
     }
 }
 
+enum class EncryptionMode(
+    val code: String,
+    val label: String,
+    val badge: String
+) {
+    HYPER("hyper", "Hyper Encrypt (🔒CB2:)", "🔒⚡ Hyper"),
+    STANDARD("standard", "Standard AES-256 (🔒CB1:)", "🔒 Standard");
+
+    companion object {
+        fun fromCode(code: String?): EncryptionMode {
+            return entries.firstOrNull { it.code == code || it.name.equals(code, ignoreCase = true) } ?: HYPER
+        }
+    }
+}
+
 data class CboardPreferences(
     val themeMode: CboardThemeMode = CboardThemeMode.SYSTEM,
     val offlinePrivacyMode: Boolean = true,
@@ -44,6 +59,7 @@ data class CboardPreferences(
     val gestureTypingEnabled: Boolean = true,
     val autoCorrectEnabled: Boolean = true,
     val autoDecryptClipboard: Boolean = true,
+    val encryptionMode: EncryptionMode = EncryptionMode.HYPER,
     val activeContactId: String? = null,
     val myDisplayName: String = "My Cboard Device",
     val updateManifestUrl: String = "https://github.com/lburaczewski/cboard",
@@ -65,6 +81,7 @@ class CboardPreferencesRepository(private val context: Context) {
         val GESTURE_TYPING = booleanPreferencesKey("gesture_typing")
         val AUTO_CORRECT = booleanPreferencesKey("auto_correct")
         val AUTO_DECRYPT_CLIPBOARD = booleanPreferencesKey("auto_decrypt_clipboard")
+        val ENCRYPTION_MODE = stringPreferencesKey("encryption_mode")
         val ACTIVE_CONTACT_ID = stringPreferencesKey("active_contact_id")
         val MY_DISPLAY_NAME = stringPreferencesKey("my_display_name")
         val UPDATE_MANIFEST_URL = stringPreferencesKey("update_manifest_url")
@@ -92,6 +109,7 @@ class CboardPreferencesRepository(private val context: Context) {
             gestureTypingEnabled = prefs[Keys.GESTURE_TYPING] ?: true,
             autoCorrectEnabled = prefs[Keys.AUTO_CORRECT] ?: true,
             autoDecryptClipboard = prefs[Keys.AUTO_DECRYPT_CLIPBOARD] ?: true,
+            encryptionMode = EncryptionMode.fromCode(prefs[Keys.ENCRYPTION_MODE]),
             activeContactId = prefs[Keys.ACTIVE_CONTACT_ID],
             myDisplayName = prefs[Keys.MY_DISPLAY_NAME] ?: "My Cboard Device",
             updateManifestUrl = prefs[Keys.UPDATE_MANIFEST_URL]
@@ -172,6 +190,10 @@ class CboardPreferencesRepository(private val context: Context) {
         context.cboardDataStore.edit { it[Keys.AUTO_HIDE_DECRYPTED_POPUP] = enabled }
     }
 
+    suspend fun setEncryptionMode(mode: EncryptionMode) {
+        context.cboardDataStore.edit { it[Keys.ENCRYPTION_MODE] = mode.code }
+    }
+
     suspend fun applyRestoredPreferences(restored: CboardPreferences) {
         context.cboardDataStore.edit {
             it[Keys.THEME_MODE] = restored.themeMode.name
@@ -181,6 +203,7 @@ class CboardPreferencesRepository(private val context: Context) {
             it[Keys.GESTURE_TYPING] = restored.gestureTypingEnabled
             it[Keys.AUTO_CORRECT] = restored.autoCorrectEnabled
             it[Keys.AUTO_DECRYPT_CLIPBOARD] = restored.autoDecryptClipboard
+            it[Keys.ENCRYPTION_MODE] = restored.encryptionMode.code
             it[Keys.MY_DISPLAY_NAME] = restored.myDisplayName
             it[Keys.UPDATE_MANIFEST_URL] = restored.updateManifestUrl
             it[Keys.CLIPBOARD_CLEAR_SECONDS] = restored.clipboardClearSeconds
